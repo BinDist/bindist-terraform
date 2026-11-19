@@ -20,7 +20,20 @@ import {
 } from '../config/constants.js';
 import { sanitizeFileName } from '../utils/validation.js';
 
-const client = new S3Client({});
+// Endpoint/region/credentials come from the standard AWS SDK env vars
+// (AWS_ENDPOINT_URL_S3, AWS_REGION, AWS_ACCESS_KEY_ID, ...). Two optional
+// overrides exist for self-hosted, S3-compatible stores:
+//   S3_FORCE_PATH_STYLE=true  - address buckets as <endpoint>/<bucket>/<key>
+//                               (needed by most non-AWS stores without
+//                               wildcard DNS).
+//   S3_PUBLIC_ENDPOINT        - endpoint baked into pre-signed URLs handed to
+//                               clients, when it differs from the endpoint the
+//                               server itself uses (e.g. an internal hostname).
+const forcePathStyle = process.env.S3_FORCE_PATH_STYLE === 'true';
+const client = new S3Client({ forcePathStyle });
+const presignClient = process.env.S3_PUBLIC_ENDPOINT
+  ? new S3Client({ forcePathStyle, endpoint: process.env.S3_PUBLIC_ENDPOINT })
+  : client;
 
 /**
  * Get the S3 key for an application file
@@ -58,7 +71,7 @@ export async function getDownloadUrl(
     ResponseContentDisposition: `attachment; filename="${safeFileName}"`,
   });
 
-  const url = await getSignedUrl(client, command, { expiresIn: PRESIGNED_URL_EXPIRY_SECONDS });
+  const url = await getSignedUrl(presignClient, command, { expiresIn: PRESIGNED_URL_EXPIRY_SECONDS });
   const expiresAt = calculateExpiryDate(PRESIGNED_URL_EXPIRY_SECONDS);
 
   return { url, expiresAt };
@@ -83,7 +96,7 @@ export async function getUploadUrl(
     ContentType: contentType,
   });
 
-  const url = await getSignedUrl(client, command, { expiresIn: PRESIGNED_URL_EXPIRY_SECONDS });
+  const url = await getSignedUrl(presignClient, command, { expiresIn: PRESIGNED_URL_EXPIRY_SECONDS });
   const expiresAt = calculateExpiryDate(PRESIGNED_URL_EXPIRY_SECONDS);
 
   return { url, expiresAt };
@@ -239,7 +252,7 @@ export async function getUploadPartUrl(
     PartNumber: partNumber,
   });
 
-  return getSignedUrl(client, command, { expiresIn: PRESIGNED_URL_EXPIRY_SECONDS });
+  return getSignedUrl(presignClient, command, { expiresIn: PRESIGNED_URL_EXPIRY_SECONDS });
 }
 
 /**
