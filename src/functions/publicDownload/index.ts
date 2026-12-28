@@ -10,7 +10,9 @@ import { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { v4 as uuidv4 } from 'uuid';
 import * as dynamo from '../../shared/services/multiTenantDynamoService.js';
 import * as s3 from '../../shared/services/multiTenantS3Service.js';
-import { Download, FileType } from '../../shared/types/entities.js';
+import { FILE_CHANGED_CODE, FILE_CHANGED_MESSAGE, isUnchangedSinceCheck } from '../../shared/services/checkedFile.js';
+import { pickMainFile } from '../../shared/utils/mainFile.js';
+import { Download } from '../../shared/types/entities.js';
 
 /**
  * Build the S3 bucket name from s3Prefix
@@ -91,7 +93,6 @@ export const handler = async (
     if (fileId) {
       fileData = await dynamo.getVersionFile(tablePrefix, versionId, fileId);
     } else {
-      // Get the first MAIN file or first file
       const files = await dynamo.listVersionFiles(tablePrefix, versionId);
       if (files.length === 0) {
         return {
@@ -106,7 +107,7 @@ export const handler = async (
           }),
         };
       }
-      fileData = files.find(f => f.fileType === FileType.MAIN) || files[0];
+      fileData = pickMainFile(files)!;
     }
 
     if (!fileData) {
@@ -119,6 +120,21 @@ export const handler = async (
         body: JSON.stringify({
           success: false,
           error: { code: 'NOT_FOUND', message: 'File not found' },
+        }),
+      };
+    }
+
+    if (!(await isUnchangedSinceCheck(bucketName, applicationId, version, fileData))) {
+      console.error('File changed after its check, download refused', { versionId, fileId: fileData.fileId });
+      return {
+        statusCode: 409,
+        headers: {
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*',
+        },
+        body: JSON.stringify({
+          success: false,
+          error: { code: FILE_CHANGED_CODE, message: FILE_CHANGED_MESSAGE },
         }),
       };
     }

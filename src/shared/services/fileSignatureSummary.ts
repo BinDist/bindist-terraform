@@ -6,6 +6,7 @@
  */
 
 import type { ApplicationFile } from '../types/entities.js';
+import type { CosignStatus } from './signatureVerification/cosign.js';
 import type { SignatureStatus } from './signatureVerification/index.js';
 import { needsQosSignature, type QosStatus } from './signatureVerification/qos.js';
 
@@ -13,16 +14,18 @@ import { needsQosSignature, type QosStatus } from './signatureVerification/qos.j
  * Outcome of the background signature check of a file
  */
 export interface ApplicationFileSignature {
-  status: SignatureStatus | QosStatus | 'pending' | 'missing';
+  status: SignatureStatus | QosStatus | CosignStatus | 'pending' | 'missing';
   /** Kind of signature; absent when the file has none to speak of. */
-  type?: 'authenticode' | 'qos';
-  /** Organisations that signed the file, or the executables in an archive. QOS: the tenant's name for the key. */
+  type?: 'authenticode' | 'qos' | 'cosign';
+  /** Organisations that signed the file, or the executables in an archive. QOS and cosign: the tenant's name for the key. */
   signedBy: string[];
   certificateAuthority?: string;
   signingTime?: string;
   /** Admins only, like everything below. */
   reason?: string;
   verifiedAt?: string;
+  /** Cosign: the bundle or signed checksum file that covers this file. */
+  coveredBy?: string;
   /** Archives: every executable in it. */
   entries?: { name: string; status: SignatureStatus; signedBy: string | null; reason: string | null }[];
 }
@@ -30,8 +33,8 @@ export interface ApplicationFileSignature {
 /** After this long without a result the check is not coming: the file predates it, or it kept failing. */
 const PENDING_WINDOW_MS = 60 * 60 * 1000;
 
-/** How long the other files of a QOS package may take before it counts as unsigned. */
-const QOS_UPLOAD_WINDOW_MS = 2 * 60 * 1000;
+/** How long the rest of a QOS package, or a cosign signature, may take before a file counts as unsigned. */
+const SIGNATURE_UPLOAD_WINDOW_MS = 2 * 60 * 1000;
 
 type FileCheck = Pick<ApplicationFile, 'signature' | 'checksumVerified' | 'createdAt'>;
 
@@ -69,7 +72,8 @@ export function summarizeFileSignature(file: FileCheck, isAdmin: boolean, now = 
   }
 
   if ('type' in stored) {
-    if (stored.incomplete && now - Date.parse(file.createdAt) < QOS_UPLOAD_WINDOW_MS) {
+    // QOS or cosign: signed with a key, so there is no certificate to describe.
+    if (stored.incomplete && now - Date.parse(file.createdAt) < SIGNATURE_UPLOAD_WINDOW_MS) {
       return isAdmin ? { signature: { status: 'pending', signedBy: [] } } : {};
     }
     const summary: ApplicationFileSignature = {
@@ -79,7 +83,12 @@ export function summarizeFileSignature(file: FileCheck, isAdmin: boolean, now = 
     };
     return isAdmin
       ? {
-          signature: { ...summary, ...(stored.reason ? { reason: stored.reason } : {}), verifiedAt: stored.verifiedAt },
+          signature: {
+            ...summary,
+            ...(stored.reason ? { reason: stored.reason } : {}),
+            verifiedAt: stored.verifiedAt,
+            ...(stored.type === 'cosign' && stored.coveredBy ? { coveredBy: stored.coveredBy } : {}),
+          },
           checksumVerified: file.checksumVerified ?? null,
         }
       : { signature: summary };
@@ -141,18 +150,23 @@ export interface TrustedSignerState {
   since: string;
   /** The list has a QOS key, so archives need a QOS signature. */
   hasQosKeys: boolean;
+  /** The list has a cosign key, so every file needs a signature. */
+  hasCosignKeys: boolean;
 }
 
 /** Reads what the gateway passes on; null when the tenant has no trusted signers. */
 export function trustedSignerState(
   authorizer: { trustedSignersSince?: string; trustedSignerTypes?: string } | null | undefined
 ): TrustedSignerState | null {
-  return authorizer?.trustedSignersSince
-    ? {
-        since: authorizer.trustedSignersSince,
-        hasQosKeys: (authorizer.trustedSignerTypes ?? '').split(',').includes('qos'),
-      }
-    : null;
+  if (!authorizer?.trustedSignersSince) {
+    return null;
+  }
+  const types = (authorizer.trustedSignerTypes ?? '').split(',');
+  return {
+    since: authorizer.trustedSignersSince,
+    hasQosKeys: types.includes('qos'),
+    hasCosignKeys: types.includes('cosign'),
+  };
 }
 
 /**
@@ -188,12 +202,19 @@ function signingProblem(
   if (file.checksumVerified === false) {
     return 'checksum_mismatch';
   }
-  const isQosResult = Boolean(file.signature && 'type' in file.signature);
-  if (isQosResult && !signers.hasQosKeys) {
-    return null; // the tenant no longer uses QOS signatures
-  }
-  if (!isQosResult && signers.hasQosKeys && needsQosSignature(file.fileName)) {
+  const result = file.signature && 'type' in file.signature ? file.signature : null;
+  if (result?.type !== 'qos' && signers.hasQosKeys && needsQosSignature(file.fileName)) {
     return 'outdated'; // checked before there was a QOS key
+  }
+  if (result?.type === 'qos' && !signers.hasQosKeys) {
+    return signers.hasCosignKeys ? 'outdated' : null; // the tenant no longer uses QOS signatures
+  }
+  if (result?.type === 'cosign' && !signers.hasCosignKeys) {
+    // The tenant no longer uses cosign, but an executable still needs its Authenticode signature.
+    return result.authenticode.status === 'not_pe' ? null : 'outdated';
+  }
+  if (!result && signers.hasCosignKeys && signature.status === 'not_pe') {
+    return 'outdated'; // checked before there was a cosign key
   }
   switch (signature.status) {
     case 'not_pe':

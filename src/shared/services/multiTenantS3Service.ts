@@ -51,6 +51,21 @@ export function getFileKey(
 }
 
 /**
+ * ETag of a stored object, or null when it does not exist
+ */
+export async function getFileETag(bucketName: string, key: string): Promise<string | null> {
+  try {
+    const head = await client.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }));
+    return head.ETag ?? null;
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'NotFound' || err.name === 'NoSuchKey')) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
  * Generate a pre-signed URL for downloading a file
  */
 export async function getDownloadUrl(
