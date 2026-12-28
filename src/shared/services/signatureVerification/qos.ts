@@ -115,12 +115,12 @@ function keyId(publicKey: string): string {
 
 export function verifyQosPackage(pkg: QosPackage, keys: QosKey[], now = new Date()): QosResult {
   let id: string | null = null;
-  let key: QosKey | undefined;
+  let signedBy: string | null = null;
   const done = (status: QosStatus, reason: string | null = null): QosResult => ({
     type: 'qos',
     status,
     reason,
-    signedBy: key?.label ?? null,
+    signedBy,
     keyId: id,
     verifiedAt: now.toISOString(),
   });
@@ -143,10 +143,11 @@ export function verifyQosPackage(pkg: QosPackage, keys: QosKey[], now = new Date
   }
 
   id = trailer.toString('hex', 24, 32);
-  key = keys.find((k) => keyId(k.publicKey) === id);
+  const key = keys.find((k) => keyId(k.publicKey) === id);
   if (!key) {
     return done('signer_mismatch', `Signed with key ${id}, which is not one of your QOS keys`);
   }
+  signedBy = key.label;
 
   const digest = b2(Buffer.concat([trailer.subarray(0, SIGNED_TRAILER_BYTES), table]), 64);
   let signed = false;
