@@ -139,11 +139,16 @@ export const handler = async (
     // Build the share URL
     // Custom domains don't include the stage in the path; only the raw
     // execute-api domain needs the stage prefix.
+    // PUBLIC_BASE_URL (e.g. "http://localhost:8080") pins the externally
+    // visible base URL for self-hosted deployments, where the scheme may be
+    // plain http or the server sits behind a reverse proxy.
     const domain = event.requestContext.domainName || '';
     const isCustomDomain = domain !== '' && !domain.includes('.execute-api.');
-    const apiUrl = isCustomDomain
-      ? `https://${domain}`
-      : `https://${domain}/${event.requestContext.stage}`;
+    const apiUrl = process.env.PUBLIC_BASE_URL
+      ? process.env.PUBLIC_BASE_URL.replace(/\/+$/, '')
+      : isCustomDomain
+        ? `https://${domain}`
+        : `https://${domain}/${event.requestContext.stage}`;
     const shareUrl = `${apiUrl}/v1/downloads/d/${token}`;
 
     return responses.success({
