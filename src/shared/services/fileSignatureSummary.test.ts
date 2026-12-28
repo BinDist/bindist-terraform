@@ -80,7 +80,7 @@ describe('signingProblems', () => {
   const since = '2026-12-01T00:00:00Z';
   const verifiedAt = '2026-12-02T00:00:00Z';
   const problems = (signature: object | null, extra: object = {}) =>
-    signingProblems([file(signature && { verifiedAt, ...signature }, { fileName: 'a.exe', ...extra })], { since, hasQosKeys: false }, now).map(
+    signingProblems([file(signature && { verifiedAt, ...signature }, { fileName: 'a.exe', ...extra })], { since, hasQosKeys: false, hasCosignKeys: false }, now).map(
       (p) => p.problem
     );
 
@@ -111,7 +111,7 @@ describe('signingProblems', () => {
   });
 
   it('does not pass a version without files, and throws on a status it does not know', () => {
-    expect(signingProblems([], { since, hasQosKeys: false }, now)).toEqual([{ fileName: null, problem: 'not_checked' }]);
+    expect(signingProblems([], { since, hasQosKeys: false, hasCosignKeys: false }, now)).toEqual([{ fileName: null, problem: 'not_checked' }]);
     expect(() => problems({ status: 'new' })).toThrow('Unknown signature status');
   });
 });
@@ -125,7 +125,7 @@ describe('QOS packages', () => {
       ...extra,
     });
   const problems = (f: ApplicationFile, hasQosKeys = true) =>
-    signingProblems([f], { since, hasQosKeys }, now).map((p) => p.problem);
+    signingProblems([f], { since, hasQosKeys, hasCosignKeys: false }, now).map((p) => p.problem);
 
   it('shows customers the name of the key, for valid packages only', () => {
     expect(summarizeFileSignature(qos('valid'), false, now)).toEqual({
@@ -166,7 +166,61 @@ describe('QOS packages', () => {
 
   it('reads the state from what the gateway passes on', () => {
     expect(trustedSignerState(undefined)).toBeNull();
-    expect(trustedSignerState({ trustedSignersSince: since })).toEqual({ since, hasQosKeys: false });
+    expect(trustedSignerState({ trustedSignersSince: since })).toEqual({ since, hasQosKeys: false, hasCosignKeys: false });
     expect(trustedSignerState({ trustedSignersSince: since, trustedSignerTypes: 'authenticode,qos' })?.hasQosKeys).toBe(true);
+  });
+});
+
+describe('cosign', () => {
+  const since = '2026-12-01T00:00:00Z';
+  const cosign = (status: string, extra: object = {}) =>
+    file(null, {
+      fileName: 'app.bin',
+      signature: {
+        type: 'cosign', status, reason: 'why', signedBy: 'Acme key', coveredBy: 'checksums.txt',
+        verifiedAt: '2026-12-02T00:00:00Z', authenticode: { status: 'not_pe', reason: null }, ...extra,
+      },
+    });
+  const problems = (f: ApplicationFile, types = 'cosign') =>
+    signingProblems([f], trustedSignerState({ trustedSignersSince: since, trustedSignerTypes: types })!, now).map((p) => p.problem);
+
+  it('shows customers the name of the key, and admins what covers the file', () => {
+    expect(summarizeFileSignature(cosign('valid'), false, now)).toEqual({
+      signature: { status: 'valid', type: 'cosign', signedBy: ['Acme key'] },
+    });
+    expect(summarizeFileSignature(cosign('invalid'), false, now)).toEqual({});
+    expect(summarizeFileSignature(cosign('invalid'), true, now).signature).toMatchObject({ reason: 'why', coveredBy: 'checksums.txt' });
+  });
+
+  it('reports files that did not pass, with and without a QOS key', () => {
+    for (const types of ['cosign', 'cosign,qos', 'authenticode,cosign']) {
+      expect(problems(cosign('valid'), types)).toEqual([]);
+      expect(problems(cosign('not_pe'), types)).toEqual([]);
+      for (const status of ['unsigned', 'invalid', 'malformed', 'signer_mismatch']) {
+        expect(problems(cosign(status), types)).toEqual([status]);
+      }
+    }
+    expect(problems(cosign('valid', { verifiedAt: '2026-11-30T00:00:00Z' }))).toEqual(['outdated']);
+    expect(problems(cosign('unsigned', { incomplete: true }))).toEqual(['pending']);
+  });
+
+  it('needs a cosign result for every file once there is a cosign key', () => {
+    const plain = (status: string) => file({ status, verifiedAt: '2026-12-02T00:00:00Z' }, { fileName: 'readme.txt' });
+    expect(problems(plain('not_pe'))).toEqual(['outdated']);
+    expect(problems(plain('valid'))).toEqual([]);
+    expect(problems(plain('not_pe'), 'authenticode')).toEqual([]);
+  });
+
+  it('does not let an unsigned executable pass by removing the cosign key', () => {
+    for (const status of ['unsigned', 'valid']) {
+      expect(problems(cosign(status, { authenticode: { status: 'unsigned', reason: null } }), 'authenticode')).toEqual(['outdated']);
+      expect(problems(cosign(status), 'authenticode')).toEqual([]);
+    }
+  });
+
+  it('checks QOS archives again when only a cosign key is left', () => {
+    const qos = file(null, { fileName: 'a.tar.gz', signature: { type: 'qos', status: 'valid', signedBy: 'k', verifiedAt: '2026-12-02T00:00:00Z' } });
+    expect(problems(qos)).toEqual(['outdated']);
+    expect(problems(cosign('valid', {}), 'cosign,qos')).toEqual([]);
   });
 });
