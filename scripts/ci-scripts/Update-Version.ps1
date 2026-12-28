@@ -34,6 +34,10 @@
 .PARAMETER MinimumClientVersion
     Minimum client version required to use this version.
 
+.PARAMETER WaitSeconds
+    How long to keep trying while the signing check of an uploaded file is still running,
+    for tenants that block versions that have not passed it. Default 180; 0 to not wait.
+
 .EXAMPLE
     .\Update-Version.ps1 -TenantId "174385ac-..." -Secret "abc123" -ApplicationId "myapp" -Version "2.0.0" -ReleaseNotes "Fixed login bug"
 
@@ -68,6 +72,10 @@ param(
 
     [Parameter(Mandatory=$false)]
     [string]$MinimumClientVersion,
+
+    [Parameter(Mandatory=$false)]
+    [ValidateRange(0, 3600)]
+    [int]$WaitSeconds = 180,
 
     [Parameter(Mandatory=$false)]
     [string]$ApiUrl = $(if ($env:BINDIST_API_URL) { $env:BINDIST_API_URL } else { "https://api.bindist.eu" })
@@ -128,8 +136,30 @@ $headers = @{
 
 $uri = "$ApiUrl/v1/applications/$ApplicationId/versions/$Version"
 
+# The error in the API's response, or null when there is none
+function Get-ApiError {
+    param($ErrorRecord)
+    try {
+        return ($ErrorRecord.ErrorDetails.Message | ConvertFrom-Json).error
+    } catch {
+        return $null
+    }
+}
+
 try {
-    $response = Invoke-RestMethod -Uri $uri -Method Patch -Headers $headers -Body ($body | ConvertTo-Json)
+    $giveUp = (Get-Date).AddSeconds($WaitSeconds)
+    $response = $null
+    while (-not $response) {
+        try {
+            $response = Invoke-RestMethod -Uri $uri -Method Patch -Headers $headers -Body ($body | ConvertTo-Json)
+        } catch {
+            if ((Get-ApiError $_).code -ne "SIGNATURE_PENDING" -or (Get-Date) -ge $giveUp) {
+                throw
+            }
+            Write-Host "Waiting for the signing check..." -ForegroundColor Gray
+            Start-Sleep -Seconds 5
+        }
+    }
 
     if ($response.success) {
         Write-Host ""
@@ -155,10 +185,13 @@ try {
     }
 } catch {
     $statusCode = $_.Exception.Response.StatusCode.value__
+    $apiError = Get-ApiError $_
     if ($statusCode -eq 404) {
         Write-Error "Version '$Version' not found for application '$ApplicationId'"
     } elseif ($statusCode -eq 403) {
         Write-Error "Admin access required to update versions"
+    } elseif ($apiError.message) {
+        Write-Error "$($apiError.message) ($($apiError.code))"
     } else {
         Write-Error "API request failed: $_"
     }

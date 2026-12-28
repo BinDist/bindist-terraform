@@ -65,7 +65,24 @@ Uploads a new version of an application. Use in CI/CD to publish releases.
 
 # With release notes
 .\ci-scripts\Upload-Application.ps1 -ApplicationId "myapp" -Version "2.0.0" -FilePath ".\myapp.exe" -ReleaseNotes "Bug fixes"
+
+# Several files in one version, the main file first
+.\ci-scripts\Upload-Application.ps1 -ApplicationId "myapp" -Version "2.0.0" -FilePath ".\myapp.tar.gz", ".\readme.txt"
+
+# Sign every file with cosign and upload the signatures as well
+$env:COSIGN_PASSWORD = "key-password"
+.\ci-scripts\Upload-Application.ps1 -ApplicationId "myapp" -Version "2.0.0" -FilePath ".\myapp.tar.gz" -CosignKey ".\cosign.key"
 ```
+
+List all files in one call: once the version exists, no files can be added to it. That also goes for
+signature files made in an earlier step, such as `manifest.json` and `manifest.sig`, or `myapp.tar.gz.sigstore.json`.
+
+With several programs or archives in one version, download each by its `-FileId`: without it, you get any one of them.
+
+`-CosignKey` needs cosign v3 on the `PATH`. It signs without Sigstore's public services, so nothing about
+your files is published.
+
+A list of files works from PowerShell and `pwsh -Command`. `pwsh -File` passes the list as one text; use a wildcard there.
 
 ### Update-Version.ps1
 
@@ -78,6 +95,9 @@ Updates metadata for an existing application version (release notes, active/enab
 # Enable a version for production downloads
 .\ci-scripts\Update-Version.ps1 -TenantId $env:TENANT_ID -Secret $env:API_SECRET -ApplicationId "myapp" -Version "2.0.0" -IsEnabled $true
 ```
+
+If the tenant blocks versions that have not passed the signing check, enabling waits up to 180 seconds for a check
+that is still running. Change that with `-WaitSeconds`. A version that fails the check is refused with the list of files.
 
 ---
 
