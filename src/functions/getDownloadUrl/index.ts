@@ -12,12 +12,13 @@ import { APIGatewayProxyEvent } from 'aws-lambda';
 import * as dynamo from '../../shared/services/multiTenantDynamoService.js';
 import * as s3 from '../../shared/services/multiTenantS3Service.js';
 import { FILE_CHANGED_CODE, FILE_CHANGED_MESSAGE, isUnchangedSinceCheck } from '../../shared/services/checkedFile.js';
+import { pickMainFile } from '../../shared/utils/mainFile.js';
 import { responses } from '../../shared/utils/responses.js';
 import { validate, validation } from '../../shared/utils/validation.js';
 import { getApplicationsBucket } from '../../shared/utils/tenantContext.js';
 import { withAuth, HandlerContext } from '../../shared/utils/handlerUtils.js';
 import { DownloadUrlResponse } from '../../shared/types/api.js';
-import { Download, FileType } from '../../shared/types/entities.js';
+import { Download } from '../../shared/types/entities.js';
 
 interface DownloadUrlParams {
   applicationId: string;
@@ -84,7 +85,7 @@ async function getDownloadUrlHandler({ event, ctx }: HandlerContext) {
     if (files.length === 0) {
       return responses.notFound(`No files found for version '${version}'`);
     }
-    fileData = files.find(f => f.fileType === FileType.MAIN) || files[0];
+    fileData = pickMainFile(files)!;
   }
 
   const { fileName, fileSize, checksum, fileId: actualFileId } = fileData;

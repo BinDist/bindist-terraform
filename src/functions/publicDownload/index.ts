@@ -11,7 +11,8 @@ import { v4 as uuidv4 } from 'uuid';
 import * as dynamo from '../../shared/services/multiTenantDynamoService.js';
 import * as s3 from '../../shared/services/multiTenantS3Service.js';
 import { FILE_CHANGED_CODE, FILE_CHANGED_MESSAGE, isUnchangedSinceCheck } from '../../shared/services/checkedFile.js';
-import { Download, FileType } from '../../shared/types/entities.js';
+import { pickMainFile } from '../../shared/utils/mainFile.js';
+import { Download } from '../../shared/types/entities.js';
 
 /**
  * Build the S3 bucket name from s3Prefix
@@ -92,7 +93,6 @@ export const handler = async (
     if (fileId) {
       fileData = await dynamo.getVersionFile(tablePrefix, versionId, fileId);
     } else {
-      // Get the first MAIN file or first file
       const files = await dynamo.listVersionFiles(tablePrefix, versionId);
       if (files.length === 0) {
         return {
@@ -107,7 +107,7 @@ export const handler = async (
           }),
         };
       }
-      fileData = files.find(f => f.fileType === FileType.MAIN) || files[0];
+      fileData = pickMainFile(files)!;
     }
 
     if (!fileData) {
