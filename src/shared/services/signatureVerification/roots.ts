@@ -8,8 +8,7 @@
  * without the other fails loudly.
  *
  * Adding a root is a security decision: it lets that CA vouch for any
- * organisation name. Keep this list short and reviewed. See
- * docs/SIGNED_EXECUTABLES_PLAN.md for the candidates not yet included.
+ * organisation name. Keep this list short and reviewed.
  */
 
 import { Certificate, parseCertificate } from './certificate.js';

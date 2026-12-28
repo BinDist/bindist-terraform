@@ -5,7 +5,7 @@
  * that chains to a bundled root, valid at signing time, and — when the tenant
  * configured trusted signers — signed by one of them?
  *
- * Policy (see docs/SIGNED_EXECUTABLES_PLAN.md):
+ * Policy:
  *  - Every signature in the file (primary + nested) is checked. Any one that
  *    is intact, SHA-256 or stronger, anchored, valid at signing time and
  *    matching a trusted signer makes the file valid. Nested signatures live
