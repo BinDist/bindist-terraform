@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { summarizeFileSignature } from './fileSignatureSummary.js';
+import { signingProblems, summarizeFileSignature } from './fileSignatureSummary.js';
 import type { ApplicationFile } from '../types/entities.js';
 
 const now = Date.parse('2026-12-28T12:00:00Z');
@@ -73,5 +73,45 @@ describe('summarizeFileSignature', () => {
     expect(summarizeFileSignature(f, true, now).signature?.entries?.[1]).toEqual({
       name: 'b.dll', status: 'valid', signedBy: 'Microsoft Corporation', reason: null,
     });
+  });
+});
+
+describe('signingProblems', () => {
+  const since = '2026-12-01T00:00:00Z';
+  const verifiedAt = '2026-12-02T00:00:00Z';
+  const problems = (signature: object | null, extra: object = {}) =>
+    signingProblems([file(signature && { verifiedAt, ...signature }, { fileName: 'a.exe', ...extra })], since, now).map(
+      (p) => p.problem
+    );
+
+  beforeEach(() => vi.stubEnv('SIGNATURE_CHECK_QUEUE_URL', 'https://queue'));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('passes valid files and files without executables', () => {
+    expect(problems({ status: 'valid' })).toEqual([]);
+    expect(problems({ status: 'not_pe' })).toEqual([]);
+    expect(problems({ status: 'valid' }, { checksumVerified: null })).toEqual([]);
+  });
+
+  it.each(['unsigned', 'invalid', 'untrusted', 'expired', 'weak', 'signer_mismatch', 'unchecked', 'malformed', 'missing'])(
+    'reports %s',
+    (status) => expect(problems({ status })).toEqual([status])
+  );
+
+  it('reports files that are pending, never checked or changed', () => {
+    expect(problems(null)).toEqual(['pending']);
+    expect(problems(null, { createdAt: '2026-01-01T00:00:00Z' })).toEqual(['not_checked']);
+    expect(problems({ status: 'valid' }, { checksumVerified: false })).toEqual(['checksum_mismatch']);
+    expect(problems({ status: 'not_pe' }, { checksumVerified: false })).toEqual(['checksum_mismatch']);
+  });
+
+  it('does not accept results from before the signers changed, or without a date', () => {
+    expect(problems({ status: 'valid', verifiedAt: '2026-11-30T00:00:00Z' })).toEqual(['outdated']);
+    expect(problems({ status: 'valid', verifiedAt: undefined })).toEqual(['outdated']);
+  });
+
+  it('does not pass a version without files, and throws on a status it does not know', () => {
+    expect(signingProblems([], since, now)).toEqual([{ fileName: null, problem: 'not_checked' }]);
+    expect(() => problems({ status: 'new' })).toThrow('Unknown signature status');
   });
 });

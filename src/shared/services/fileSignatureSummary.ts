@@ -97,3 +97,65 @@ export function summarizeFileSignature(file: FileCheck, isAdmin: boolean, now = 
     checksumVerified: file.checksumVerified ?? null,
   };
 }
+
+export interface SigningProblem {
+  /** null when the version has no files on record. */
+  fileName: string | null;
+  problem:
+    | Exclude<ApplicationFileSignature['status'], 'valid' | 'not_pe'>
+    | 'not_checked'
+    | 'checksum_mismatch'
+    /** Checked before the trusted signers last changed. */
+    | 'outdated'
+    /** Changed in storage after the check. */
+    | 'replaced';
+}
+
+/**
+ * What keeps a version from having fully passed the check against the tenant's
+ * trusted signers; empty when it has. Files without executables pass.
+ */
+export function signingProblems(
+  files: (FileCheck & Pick<ApplicationFile, 'fileName'>)[],
+  trustedSignersSince: string,
+  now = Date.now()
+): SigningProblem[] {
+  if (files.length === 0) {
+    return [{ fileName: null, problem: 'not_checked' }];
+  }
+  return files.flatMap((file) => {
+    const problem = signingProblem(file, trustedSignersSince, now);
+    return problem ? [{ fileName: file.fileName, problem }] : [];
+  });
+}
+
+function signingProblem(file: FileCheck, trustedSignersSince: string, now: number): SigningProblem['problem'] | null {
+  const { signature } = summarizeFileSignature(file, true, now);
+  if (!signature) {
+    return 'not_checked';
+  }
+  if (signature.status === 'pending' || signature.status === 'missing') {
+    return signature.status;
+  }
+  if (file.checksumVerified === false) {
+    return 'checksum_mismatch';
+  }
+  switch (signature.status) {
+    case 'not_pe':
+      return null;
+    case 'valid':
+      // Written so that an unreadable date counts as outdated.
+      return Date.parse(signature.verifiedAt ?? '') >= Date.parse(trustedSignersSince) ? null : 'outdated';
+    case 'unsigned':
+    case 'invalid':
+    case 'untrusted':
+    case 'expired':
+    case 'weak':
+    case 'signer_mismatch':
+    case 'unchecked':
+    case 'malformed':
+      return signature.status;
+    default:
+      throw new Error(`Unknown signature status: ${signature.status as string}`);
+  }
+}
