@@ -90,13 +90,69 @@ describe('ZIP archives', () => {
 
   it('reports what it cannot examine', async () => {
     for (const item of [
-      { name: 'inner.zip', data: zip([text]) },
+      { name: 'inner.zip', data: Buffer.from('not an archive') },
+      { name: 'lib.jar', data: zip([text]), method: 14 },
       { name: 'secret.txt', data: Buffer.from('x'), flags: 0x0801 },
       { name: 'a.exe', data: pe(), method: 14 },
     ]) {
       expect((await verify(zip([text, item]))).status, item.name).toBe('unchecked');
     }
     expect((await verify(zip([{ name: 'a.txt', data: Buffer.from('x'), method: 14 }]))).status).toBe('not_pe');
+  });
+
+  it('looks into archives inside the archive, whatever their name', async () => {
+    const jar = zip([text, { name: 'native/a.dll', data: pe() }]);
+    for (const name of ['lib/a.jar', 'a.zip', 'a.dat']) {
+      for (const store of [true, false]) {
+        const r = await verify(zip([text, { name, data: jar, store }]));
+        expect(r.status, name).toBe('unsigned');
+        expect(r.entries?.map((e) => e.name)).toEqual([`${name} > native/a.dll`]);
+      }
+    }
+    expect((await verify(zip([{ name: 'a.zip', data: zip([text]) }, { name: 'b.zip', data: zip([]) }]))).status).toBe('not_pe');
+  });
+
+  it('opens three levels and reports what is deeper', async () => {
+    const wrap = (data: Buffer, times: number): Buffer =>
+      times === 0 ? data : wrap(zip([{ name: `l${times}.jar`, data, store: times % 2 === 0 }]), times - 1);
+    const jar = zip([{ name: 'a.dll', data: pe() }]);
+    const three = await verify(wrap(jar, 3));
+    expect(three.entries).toMatchObject([{ name: 'l1.jar > l2.jar > l3.jar > a.dll', status: 'unsigned' }]);
+    expect((await verify(wrap(jar, 4))).status).toBe('unchecked');
+  });
+
+  it('streams large archives inside the archive', async () => {
+    const filler = { name: 'filler.bin', data: randomBytes(40 * 1024 * 1024), store: true };
+    const jar = zip([{ name: 'a.dll', data: pe() }, filler, { name: 'b.dll', data: pe(20 * 1024 * 1024) }]);
+    const b = zip([{ name: 'big.jar', data: jar }]);
+    const r = await verify(b);
+    expect(r.entries?.map((e) => [e.name, e.status])).toEqual([
+      ['big.jar > a.dll', 'unsigned'],
+      ['big.jar > b.dll', 'unsigned'],
+    ]);
+    const limited = await verify(b, { limits: { maxNestedBytes: 100 * 1024 * 1024 } });
+    expect(limited.entries?.map((e) => [e.name, e.status])).toEqual([['big.jar', 'unchecked']]);
+  });
+
+  it('reports damaged and oversized archives inside the archive', async () => {
+    const jar = zip([text, { name: 'b.txt', data: Buffer.from('b') }]);
+    const wrong = zip([text], { count: 2 });
+    expect((await verify(zip([{ name: 'a.jar', data: wrong }]))).status).toBe('malformed');
+    expect((await verify(zip([{ name: 'a.jar', data: jar }]), { limits: { maxNestedEntries: 1 } })).status).toBe('unchecked');
+    const many = zip([{ name: 'a.jar', data: zip([{ name: 'a.exe', data: pe() }, { name: 'b.exe', data: pe() }]) }]);
+    expect((await verify(many, { limits: { maxExecutables: 1 } })).status).toBe('unchecked');
+  });
+
+  it('allows names that differ only in case, except for executables', async () => {
+    const x = Buffer.from('x');
+    expect((await verify(zip([{ name: 'a/A.class', data: x }, { name: 'a/a.class', data: x }]))).status).toBe('not_pe');
+    expect((await verify(zip([{ name: 'a/a.class', data: x }, { name: 'a/a.class', data: x }]))).status).toBe('malformed');
+    for (const items of [
+      [{ name: 'a.dll', data: pe() }, { name: 'A.dll', data: x }],
+      [{ name: 'a.dll', data: x }, { name: 'A.dll', data: pe() }],
+    ]) {
+      expect((await verify(zip(items))).status).toBe('malformed');
+    }
   });
 
   it('enforces its limits', async () => {
@@ -155,6 +211,18 @@ describe('ZIP archives', () => {
     expect(complete.reads).toBeGreaterThan(5);
     for (let allowed = 0; allowed < complete.reads; allowed++) {
       await expect(verifyFileSignature(counting(allowed)), `after ${allowed}`).rejects.toThrow(SourceReadError);
+    }
+    const inJar = zip([{ name: 'a.jar', data: zip([{ name: 'a.exe', data: pe(), store: true }]) }]);
+    for (let allowed = 0; allowed < 2; allowed++) {
+      let reads = 0;
+      const src: ByteSource = {
+        size: inJar.length,
+        read: async (o, n) => {
+          if (o < 100 && reads++ >= allowed) throw new Error('connection reset');
+          return inJar.subarray(o, Math.min(o + n, o < 100 ? o + 64 : inJar.length));
+        },
+      };
+      await expect(verifyFileSignature(src), `nested, after ${allowed}`).rejects.toThrow(SourceReadError);
     }
     const dead: ByteSource = { size: 1024, read: () => Promise.reject(new Error('connection reset')) };
     await expect(verifyPeSignature(dead)).rejects.toThrow(SourceReadError);

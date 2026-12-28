@@ -19,6 +19,9 @@ export class ZipFormatError extends FileFormatError {
   }
 }
 
+/** Too large to examine, as opposed to damaged. */
+export class ZipLimitError extends ZipFormatError {}
+
 export interface ZipEntry {
   name: string;
   /** Compression method: 0 stored, 8 deflate; anything else cannot be read here. */
@@ -188,15 +191,15 @@ export async function readZipDirectory(src: ByteSource, maxEntries: number): Pro
     return null;
   }
   if (dir.count > maxEntries) {
-    throw new ZipFormatError(`Archive holds ${dir.count} files; at most ${maxEntries} can be checked`);
+    throw new ZipLimitError(`Archive holds ${dir.count} files; at most ${maxEntries} can be checked`);
   }
   if (dir.size > MAX_CENTRAL_DIRECTORY) {
-    throw new ZipFormatError('Central directory is implausibly large');
+    throw new ZipLimitError('Central directory is implausibly large');
   }
   const entries = parseDirectory(await readExact(src, dir.offset, dir.size), dir.count);
 
-  // Windows file names ignore case and accept both slashes, so these collide on extraction.
-  const names = new Set(entries.map((e) => e.name.replace(/\\/g, '/').toLowerCase()));
+  // Names that differ only in case are left to the caller: Java archives legitimately have them.
+  const names = new Set(entries.map((e) => e.name.replace(/\\/g, '/')));
   if (names.size !== entries.length) {
     throw new ZipFormatError('Archive holds several files with the same name');
   }
@@ -253,7 +256,9 @@ export function entrySource(
   src: ByteSource,
   entry: ZipEntry,
   compressedChunk = COMPRESSED_CHUNK,
-  outputChunk = OUTPUT_CHUNK
+  outputChunk = OUTPUT_CHUNK,
+  /** Told how much was decompressed, which can be many times the entry's size. */
+  onOutput: (bytes: number) => void = () => undefined
 ): EntrySource {
   switch (entry.method) {
     case METHOD_STORED:
@@ -271,7 +276,7 @@ export function entrySource(
         close: async () => undefined,
       };
     case METHOD_DEFLATE:
-      return new InflatedSource(src, entry, compressedChunk, outputChunk);
+      return new InflatedSource(src, entry, compressedChunk, outputChunk, onOutput);
     default:
       throw new ZipFormatError(`Unsupported compression method ${entry.method}`);
   }
@@ -292,7 +297,8 @@ class InflatedSource implements EntrySource {
     private readonly src: ByteSource,
     private readonly entry: ZipEntry,
     private readonly chunkSize: number,
-    private readonly outputChunk: number
+    private readonly outputChunk: number,
+    private readonly onOutput: (bytes: number) => void
   ) {
     this.size = entry.size;
   }
@@ -307,7 +313,11 @@ class InflatedSource implements EntrySource {
   private async next(): Promise<Buffer | null> {
     try {
       const { value, done } = await this.output!.next();
-      return done ? null : value;
+      if (done) {
+        return null;
+      }
+      this.onOutput(value.length);
+      return value;
     } catch (err) {
       if ((err as { code?: string }).code?.startsWith('Z_')) {
         throw new ZipFormatError(`Damaged compressed data: ${(err as Error).message}`);
