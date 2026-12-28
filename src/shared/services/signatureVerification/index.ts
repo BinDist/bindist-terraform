@@ -24,12 +24,14 @@ import { buildChain } from './chain.js';
 import { defaultRootStore, RootStore } from './roots.js';
 import { verifyTimestamp } from './timestamp.js';
 import { findMatchingSigner, SignerIdentity, TrustedSigner } from './match.js';
-import {
-  ByteSource, computeAuthenticodeDigests, PeLayout, readPeLayout, readSignatureBlob,
-} from './pe.js';
+import { computeAuthenticodeDigests, PeLayout, readPeLayout, readSignatureBlob } from './pe.js';
+import { ByteSource, guardedSource, SourceReadError } from './source.js';
+import type { ArchiveEntryResult } from './archive.js';
 
-export { bufferSource } from './pe.js';
-export type { ByteSource } from './pe.js';
+export { verifyFileSignature } from './archive.js';
+export type { ArchiveEntryResult } from './archive.js';
+export { bufferSource, SourceReadError } from './source.js';
+export type { ByteSource } from './source.js';
 export type { TrustedSigner } from './match.js';
 export { normalizeOrganization } from './match.js';
 
@@ -41,6 +43,8 @@ export type SignatureStatus =
   | 'expired'
   | 'weak'
   | 'signer_mismatch'
+  /** Archives only: something in it could not be examined. */
+  | 'unchecked'
   | 'not_pe'
   | 'malformed';
 
@@ -82,7 +86,10 @@ export interface SignatureVerificationResult {
   signingTime: string | null;
   /** Index into the trustedSigners passed in, when one matched. */
   matchedSignerIndex: number | null;
+  /** For an archive: one per signing certificate found in it. */
   signatures: SignatureCheck[];
+  /** Archives only: every Windows executable, and anything that could not be examined. */
+  entries?: ArchiveEntryResult[];
   verifiedAt: string;
 }
 
@@ -240,7 +247,7 @@ function evaluate(
   }
 }
 
-function result(
+export function result(
   status: SignatureStatus,
   reason: string | null,
   now: Date,
@@ -272,10 +279,12 @@ function failureStatus(primary: SignatureCheck): SignatureStatus {
   return 'weak';
 }
 
+/** Throws only SourceReadError, when the file could not be read. */
 export async function verifyPeSignature(
-  src: ByteSource,
+  file: ByteSource,
   options: VerifyOptions = {}
 ): Promise<SignatureVerificationResult> {
+  const src = guardedSource(file);
   const now = options.now ?? new Date();
   const roots = options.roots ?? defaultRootStore();
   const pins = options.trustedSigners ?? [];
@@ -289,6 +298,9 @@ export async function verifyPeSignature(
     }
     blob = await readSignatureBlob(src, layout);
   } catch (err) {
+    if (err instanceof SourceReadError) {
+      throw err;
+    }
     return result('malformed', (err as Error).message, now);
   }
   if (!blob) {
@@ -314,6 +326,9 @@ export async function verifyPeSignature(
   try {
     digests = await computeAuthenticodeDigests(src, layout, algorithms);
   } catch (err) {
+    if (err instanceof SourceReadError) {
+      throw err;
+    }
     return result('malformed', (err as Error).message, now);
   }
 

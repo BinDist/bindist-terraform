@@ -12,18 +12,7 @@
 
 import { createHash, Hash } from 'crypto';
 import { readNode } from './der.js';
-
-export interface ByteSource {
-  readonly size: number;
-  read(offset: number, length: number): Promise<Buffer>;
-}
-
-export function bufferSource(buf: Buffer): ByteSource {
-  return {
-    size: buf.length,
-    read: async (offset, length) => buf.subarray(offset, Math.min(offset + length, buf.length)),
-  };
-}
+import { ByteSource } from './source.js';
 
 export class PeFormatError extends Error {
   constructor(message: string) {
