@@ -3,6 +3,7 @@
  */
 
 import type { SignatureVerificationResult } from '../services/signatureVerification/index.js';
+import type { QosResult } from '../services/signatureVerification/qos.js';
 
 /**
  * Customer entity stored in DynamoDB.
@@ -94,7 +95,7 @@ export interface ApplicationFile {
   description?: string;
   createdAt: string;
   /** Result of the background signature check; absent until it has run. */
-  signature?: SignatureVerificationResult | { status: 'missing'; reason: string; verifiedAt: string } | null;
+  signature?: SignatureVerificationResult | QosResult | { status: 'missing'; reason: string; verifiedAt: string } | null;
   checksumVerified?: boolean | null;
 }
 

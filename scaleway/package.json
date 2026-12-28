@@ -19,6 +19,8 @@
     "@aws-sdk/lib-dynamodb": "^3.470.0",
     "@aws-sdk/s3-request-presigner": "^3.470.0",
     "@bindist/dynamo-to-pg": "^1.0.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
     "joi": "^17.11.0",
     "otpauth": "^9.5.0",
     "pg": "^8.13.0",

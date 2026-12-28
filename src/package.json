@@ -26,6 +26,8 @@
     "@aws-sdk/client-sqs": "^3.946.0",
     "@aws-sdk/lib-dynamodb": "^3.470.0",
     "@aws-sdk/s3-request-presigner": "^3.470.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
     "@types/aws-lambda": "^8.10.131",
     "joi": "^17.11.0",
     "otpauth": "^9.5.0",

@@ -5,7 +5,7 @@
 
 import { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import * as dynamo from '../../shared/services/multiTenantDynamoService.js';
-import { SignatureFields, signingProblems, summarizeFileSignature } from '../../shared/services/fileSignatureSummary.js';
+import { SignatureFields, signingProblems, summarizeFileSignature, trustedSignerState } from '../../shared/services/fileSignatureSummary.js';
 import { responses } from '../../shared/utils/responses.js';
 import { getTenantContext } from '../../shared/utils/tenantContext.js';
 import { ApplicationFileDto } from '../../shared/types/api.js';
@@ -63,17 +63,17 @@ export const handler = async (
 
     // Set by the gateway when the tenant configured trusted signers.
     const auth = event.requestContext.authorizer;
-    const trustedSignersSince = auth?.trustedSignersSince as string | undefined;
+    const signers = trustedSignerState(auth);
 
     return responses.success({
       applicationId,
       version,
       files: fileDtos,
-      ...(ctx.isAdmin && trustedSignersSince
+      ...(ctx.isAdmin && signers
         ? {
             signingCheck: {
               blocksEnabling: auth?.signingRequired === 'true',
-              problems: signingProblems(files, trustedSignersSince),
+              problems: signingProblems(files, signers),
             },
           }
         : {}),

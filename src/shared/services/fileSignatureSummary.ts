@@ -7,13 +7,16 @@
 
 import type { ApplicationFile } from '../types/entities.js';
 import type { SignatureStatus } from './signatureVerification/index.js';
+import { needsQosSignature, type QosStatus } from './signatureVerification/qos.js';
 
 /**
  * Outcome of the background signature check of a file
  */
 export interface ApplicationFileSignature {
-  status: SignatureStatus | 'pending' | 'missing';
-  /** Organisations that signed the file, or the executables in an archive. */
+  status: SignatureStatus | QosStatus | 'pending' | 'missing';
+  /** Kind of signature; absent when the file has none to speak of. */
+  type?: 'authenticode' | 'qos';
+  /** Organisations that signed the file, or the executables in an archive. QOS: the tenant's name for the key. */
   signedBy: string[];
   certificateAuthority?: string;
   signingTime?: string;
@@ -62,6 +65,20 @@ export function summarizeFileSignature(file: FileCheck, isAdmin: boolean, now = 
     return {};
   }
 
+  if ('type' in stored) {
+    const summary: ApplicationFileSignature = {
+      status: stored.status,
+      ...(stored.status === 'not_pe' ? {} : { type: stored.type }),
+      signedBy: stored.signedBy ? [stored.signedBy] : [],
+    };
+    return isAdmin
+      ? {
+          signature: { ...summary, ...(stored.reason ? { reason: stored.reason } : {}), verifiedAt: stored.verifiedAt },
+          checksumVerified: file.checksumVerified ?? null,
+        }
+      : { signature: summary };
+  }
+
   // An archive can hold files from several signers; `signer` is only the first.
   const names = stored.entries
     ? stored.entries.map((e) => e.organization)
@@ -71,6 +88,7 @@ export function summarizeFileSignature(file: FileCheck, isAdmin: boolean, now = 
   );
   const summary: ApplicationFileSignature = {
     status: stored.status,
+    ...(stored.status === 'not_pe' ? {} : { type: 'authenticode' as const }),
     signedBy: [...new Set(names.filter((n): n is string => Boolean(n)))],
     ...(!stored.entries && deciding?.trustedRoot ? { certificateAuthority: commonName(deciding.trustedRoot.name) } : {}),
     ...(!stored.entries && stored.signingTime ? { signingTime: stored.signingTime } : {}),
@@ -111,25 +129,49 @@ export interface SigningProblem {
     | 'replaced';
 }
 
+/** The tenant's trusted signers, as far as judging earlier results needs them. */
+export interface TrustedSignerState {
+  /** When the list last changed (ISO 8601). */
+  since: string;
+  /** The list has a QOS key, so archives need a QOS signature. */
+  hasQosKeys: boolean;
+}
+
+/** Reads what the gateway passes on; null when the tenant has no trusted signers. */
+export function trustedSignerState(
+  authorizer: { trustedSignersSince?: string; trustedSignerTypes?: string } | null | undefined
+): TrustedSignerState | null {
+  return authorizer?.trustedSignersSince
+    ? {
+        since: authorizer.trustedSignersSince,
+        hasQosKeys: (authorizer.trustedSignerTypes ?? '').split(',').includes('qos'),
+      }
+    : null;
+}
+
 /**
  * What keeps a version from having fully passed the check against the tenant's
- * trusted signers; empty when it has. Files without executables pass.
+ * trusted signers; empty when it has. Files that need no signature pass.
  */
 export function signingProblems(
   files: (FileCheck & Pick<ApplicationFile, 'fileName'>)[],
-  trustedSignersSince: string,
+  signers: TrustedSignerState,
   now = Date.now()
 ): SigningProblem[] {
   if (files.length === 0) {
     return [{ fileName: null, problem: 'not_checked' }];
   }
   return files.flatMap((file) => {
-    const problem = signingProblem(file, trustedSignersSince, now);
+    const problem = signingProblem(file, signers, now);
     return problem ? [{ fileName: file.fileName, problem }] : [];
   });
 }
 
-function signingProblem(file: FileCheck, trustedSignersSince: string, now: number): SigningProblem['problem'] | null {
+function signingProblem(
+  file: FileCheck & Pick<ApplicationFile, 'fileName'>,
+  signers: TrustedSignerState,
+  now: number
+): SigningProblem['problem'] | null {
   const { signature } = summarizeFileSignature(file, true, now);
   if (!signature) {
     return 'not_checked';
@@ -140,12 +182,19 @@ function signingProblem(file: FileCheck, trustedSignersSince: string, now: numbe
   if (file.checksumVerified === false) {
     return 'checksum_mismatch';
   }
+  const isQosResult = Boolean(file.signature && 'type' in file.signature);
+  if (isQosResult && !signers.hasQosKeys) {
+    return null; // the tenant no longer uses QOS signatures
+  }
+  if (!isQosResult && signers.hasQosKeys && needsQosSignature(file.fileName)) {
+    return 'outdated'; // checked before there was a QOS key
+  }
   switch (signature.status) {
     case 'not_pe':
       return null;
     case 'valid':
       // Written so that an unreadable date counts as outdated.
-      return Date.parse(signature.verifiedAt ?? '') >= Date.parse(trustedSignersSince) ? null : 'outdated';
+      return Date.parse(signature.verifiedAt ?? '') >= Date.parse(signers.since) ? null : 'outdated';
     case 'unsigned':
     case 'invalid':
     case 'untrusted':
@@ -154,6 +203,7 @@ function signingProblem(file: FileCheck, trustedSignersSince: string, now: numbe
     case 'signer_mismatch':
     case 'unchecked':
     case 'malformed':
+    case 'wrong_package':
       return signature.status;
     default:
       throw new Error(`Unknown signature status: ${signature.status as string}`);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { signingProblems, summarizeFileSignature } from './fileSignatureSummary.js';
+import { signingProblems, summarizeFileSignature, trustedSignerState } from './fileSignatureSummary.js';
 import type { ApplicationFile } from '../types/entities.js';
 
 const now = Date.parse('2026-12-28T12:00:00Z');
@@ -23,7 +23,7 @@ describe('summarizeFileSignature', () => {
   it('tells customers only who signed a valid file', () => {
     expect(summarizeFileSignature(file({ status: 'valid' }), false, now)).toEqual({
       signature: {
-        status: 'valid', signedBy: ['Acme B.V.'], certificateAuthority: 'Root', signingTime: '2026-01-01T00:00:00Z',
+        status: 'valid', type: 'authenticode', signedBy: ['Acme B.V.'], certificateAuthority: 'Root', signingTime: '2026-01-01T00:00:00Z',
       },
     });
   });
@@ -68,7 +68,7 @@ describe('summarizeFileSignature', () => {
       ],
     });
     expect(summarizeFileSignature(f, false, now)).toEqual({
-      signature: { status: 'valid', signedBy: ['Acme B.V.', 'Microsoft Corporation'] },
+      signature: { status: 'valid', type: 'authenticode', signedBy: ['Acme B.V.', 'Microsoft Corporation'] },
     });
     expect(summarizeFileSignature(f, true, now).signature?.entries?.[1]).toEqual({
       name: 'b.dll', status: 'valid', signedBy: 'Microsoft Corporation', reason: null,
@@ -80,7 +80,7 @@ describe('signingProblems', () => {
   const since = '2026-12-01T00:00:00Z';
   const verifiedAt = '2026-12-02T00:00:00Z';
   const problems = (signature: object | null, extra: object = {}) =>
-    signingProblems([file(signature && { verifiedAt, ...signature }, { fileName: 'a.exe', ...extra })], since, now).map(
+    signingProblems([file(signature && { verifiedAt, ...signature }, { fileName: 'a.exe', ...extra })], { since, hasQosKeys: false }, now).map(
       (p) => p.problem
     );
 
@@ -111,7 +111,50 @@ describe('signingProblems', () => {
   });
 
   it('does not pass a version without files, and throws on a status it does not know', () => {
-    expect(signingProblems([], since, now)).toEqual([{ fileName: null, problem: 'not_checked' }]);
+    expect(signingProblems([], { since, hasQosKeys: false }, now)).toEqual([{ fileName: null, problem: 'not_checked' }]);
     expect(() => problems({ status: 'new' })).toThrow('Unknown signature status');
+  });
+});
+
+describe('QOS packages', () => {
+  const since = '2026-12-01T00:00:00Z';
+  const qos = (status: string, extra: object = {}) =>
+    file(null, {
+      fileName: 'tool.tar.gz',
+      signature: { type: 'qos', status, reason: 'why', signedBy: 'Acme key', keyId: 'k', verifiedAt: '2026-12-02T00:00:00Z' },
+      ...extra,
+    });
+  const problems = (f: ApplicationFile, hasQosKeys = true) =>
+    signingProblems([f], { since, hasQosKeys }, now).map((p) => p.problem);
+
+  it('shows customers the name of the key, for valid packages only', () => {
+    expect(summarizeFileSignature(qos('valid'), false, now)).toEqual({
+      signature: { status: 'valid', type: 'qos', signedBy: ['Acme key'] },
+    });
+    expect(summarizeFileSignature(qos('wrong_package'), false, now)).toEqual({});
+    expect(summarizeFileSignature(qos('wrong_package'), true, now).signature).toMatchObject({ reason: 'why', type: 'qos' });
+  });
+
+  it('reports packages that did not pass', () => {
+    expect(problems(qos('valid'))).toEqual([]);
+    for (const status of ['unsigned', 'invalid', 'malformed', 'signer_mismatch', 'wrong_package']) {
+      expect(problems(qos(status))).toEqual([status]);
+    }
+    expect(problems(qos('valid', { checksumVerified: false }))).toEqual(['checksum_mismatch']);
+  });
+
+  it('needs a QOS result for archives once there is a QOS key, and only then', () => {
+    const plain = (fileName: string) => file({ status: 'not_pe', verifiedAt: '2026-12-02T00:00:00Z' }, { fileName });
+    expect(problems(plain('tool.tar.gz'))).toEqual(['outdated']);
+    expect(problems(plain('manifest.sig'))).toEqual(['outdated']);
+    expect(problems(plain('readme.txt'))).toEqual([]);
+    expect(problems(plain('tool.tar.gz'), false)).toEqual([]);
+    expect(problems(qos('unsigned'), false)).toEqual([]);
+  });
+
+  it('reads the state from what the gateway passes on', () => {
+    expect(trustedSignerState(undefined)).toBeNull();
+    expect(trustedSignerState({ trustedSignersSince: since })).toEqual({ since, hasQosKeys: false });
+    expect(trustedSignerState({ trustedSignersSince: since, trustedSignerTypes: 'authenticode,qos' })?.hasQosKeys).toBe(true);
   });
 });
