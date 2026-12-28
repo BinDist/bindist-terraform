@@ -57,6 +57,8 @@ export interface QosResult {
   signedBy: string | null;
   keyId: string | null;
   verifiedAt: string;
+  /** Files of the package were not there yet; adding them starts a new check. */
+  incomplete?: true;
 }
 
 export interface QosPackage {

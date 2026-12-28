@@ -143,6 +143,18 @@ describe('QOS packages', () => {
     expect(problems(qos('valid', { checksumVerified: false }))).toEqual(['checksum_mismatch']);
   });
 
+  it('waits two minutes for the rest of a package', () => {
+    const partial = (seconds: number) =>
+      qos('unsigned', {
+        createdAt: new Date(now - seconds * 1000).toISOString(),
+        checksumVerified: true,
+        signature: { type: 'qos', status: 'unsigned', reason: 'why', signedBy: null, keyId: null, verifiedAt: '2026-12-02T00:00:00Z', incomplete: true },
+      });
+    expect(problems(partial(60))).toEqual(['pending']);
+    expect(problems(partial(180))).toEqual(['unsigned']);
+    expect(summarizeFileSignature(partial(60), false, now)).toEqual({});
+  });
+
   it('needs a QOS result for archives once there is a QOS key, and only then', () => {
     const plain = (fileName: string) => file({ status: 'not_pe', verifiedAt: '2026-12-02T00:00:00Z' }, { fileName });
     expect(problems(plain('tool.tar.gz'))).toEqual(['outdated']);

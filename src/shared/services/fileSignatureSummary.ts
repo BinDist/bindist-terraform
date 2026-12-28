@@ -30,6 +30,9 @@ export interface ApplicationFileSignature {
 /** After this long without a result the check is not coming: the file predates it, or it kept failing. */
 const PENDING_WINDOW_MS = 60 * 60 * 1000;
 
+/** How long the other files of a QOS package may take before it counts as unsigned. */
+const QOS_UPLOAD_WINDOW_MS = 2 * 60 * 1000;
+
 type FileCheck = Pick<ApplicationFile, 'signature' | 'checksumVerified' | 'createdAt'>;
 
 export interface SignatureFields {
@@ -66,6 +69,9 @@ export function summarizeFileSignature(file: FileCheck, isAdmin: boolean, now = 
   }
 
   if ('type' in stored) {
+    if (stored.incomplete && now - Date.parse(file.createdAt) < QOS_UPLOAD_WINDOW_MS) {
+      return isAdmin ? { signature: { status: 'pending', signedBy: [] } } : {};
+    }
     const summary: ApplicationFileSignature = {
       status: stored.status,
       ...(stored.status === 'not_pe' ? {} : { type: stored.type }),
