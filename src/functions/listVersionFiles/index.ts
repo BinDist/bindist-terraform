@@ -61,10 +61,14 @@ export const handler = async (
       ...summarizeFileSignature(f, ctx.isAdmin),
     }));
 
+    // Set by the gateway when the tenant configured trusted signers.
+    const trustedSignersSince = event.requestContext.authorizer?.trustedSignersSince as string | undefined;
+
     return responses.success({
       applicationId,
       version,
       files: fileDtos,
+      ...(ctx.isAdmin && trustedSignersSince ? { trustedSignersSince } : {}),
     });
   } catch (error) {
     console.error('Error listing version files:', error);
