@@ -25,7 +25,7 @@ const client = new S3Client({});
 /**
  * Get the S3 key for an application file
  */
-function getFileKey(
+export function getFileKey(
   applicationId: string,
   version: string,
   fileName: string,
