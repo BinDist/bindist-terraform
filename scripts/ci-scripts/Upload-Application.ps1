@@ -20,13 +20,7 @@
 .PARAMETER FilePath
     Path to the file to upload (required). For a version with several files, a list of
     paths; wildcards are allowed. Put the main file first: the version shows its size
-    and checksum. Signature files made earlier can be listed like any other file.
-
-.PARAMETER CosignKey
-    Path to a cosign private key. Signs every file and uploads the signatures with them,
-    as "<file name>.sigstore.json". Files that already have such a file in the list are
-    not signed again. Needs cosign v3 on the PATH, and the key's password in the
-    COSIGN_PASSWORD environment variable. Nothing is sent to the public Sigstore services.
+    and checksum. List signature files like any other file.
 
 .PARAMETER ApplicationId
     The application ID (required).
@@ -48,9 +42,6 @@
 
 .EXAMPLE
     .\Upload-Application.ps1 -ApplicationId "myapp" -FilePath ".\myapp.tar.gz", ".\manifest.json", ".\manifest.sig" -Version "2.0.0"
-
-.EXAMPLE
-    .\Upload-Application.ps1 -ApplicationId "myapp" -FilePath ".\myapp.tar.gz", ".\readme.txt" -Version "2.0.0" -CosignKey ".\cosign.key"
 #>
 
 param(
@@ -74,9 +65,6 @@ param(
 
     [Parameter(Mandatory=$false)]
     [string]$ReleaseNotes,
-
-    [Parameter(Mandatory=$false)]
-    [string]$CosignKey,
 
     [Parameter(Mandatory=$false)]
     [string]$ApiUrl = $(if ($env:BINDIST_API_URL) { $env:BINDIST_API_URL } else { "https://api.bindist.eu" })
@@ -124,48 +112,7 @@ foreach ($path in $FilePath) {
     $files += @($found | Where-Object { @($files | ForEach-Object { $_.FullName }) -cnotcontains $_.FullName })
 }
 
-# Signs with "cosign sign-blob" and returns the signature files
-function New-CosignSignature {
-    param([System.IO.FileInfo[]]$Files, [string]$Directory)
-
-    # Without services in this file, cosign publishes key-based signatures in a public log
-    $config = Join-Path $Directory "signing-config.json"
-    & cosign signing-config create --out $config | Out-Host
-    if ($LASTEXITCODE -ne 0) {
-        throw "cosign failed. Version 3 is needed."
-    }
-    foreach ($file in $Files) {
-        $bundle = Join-Path $Directory "$($file.Name).sigstore.json"
-        & cosign sign-blob --yes --key $CosignKey --signing-config $config --bundle $bundle $file.FullName | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "cosign could not sign $($file.Name)"
-        }
-        Get-Item -LiteralPath $bundle
-    }
-}
-
-$signatureDirectory = $null
 try {
-    if ($CosignKey) {
-        if (-not (Test-Path -LiteralPath $CosignKey)) {
-            throw "Cosign key not found: $CosignKey"
-        }
-        if (-not (Get-Command cosign -ErrorAction SilentlyContinue)) {
-            throw "cosign is not on the PATH. See https://docs.sigstore.dev/cosign/system_config/installation/"
-        }
-        if ($null -eq $env:COSIGN_PASSWORD) {
-            throw "Set the COSIGN_PASSWORD environment variable to the password of the cosign key."
-        }
-        $given = @($files | ForEach-Object { $_.Name })
-        $toSign = @($files | Where-Object { $_.Name -notlike "*.sigstore.json" -and $given -cnotcontains "$($_.Name).sigstore.json" })
-        if ($toSign.Count -gt 0) {
-            Write-Host "Signing $($toSign.Count) file(s) with cosign..." -ForegroundColor Cyan
-            $signatureDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
-            New-Item -ItemType Directory -Path $signatureDirectory | Out-Null
-            $files += @(New-CosignSignature -Files $toSign -Directory $signatureDirectory)
-        }
-    }
-
     $twice = @($files | Group-Object -Property Name -CaseSensitive | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     if ($twice.Count -gt 0) {
         throw "More than one file is named: $($twice -join ', ')"
@@ -240,10 +187,6 @@ try {
 } catch {
     Write-Error "Upload failed: $_"
     exit 1
-} finally {
-    if ($signatureDirectory) {
-        Remove-Item -LiteralPath $signatureDirectory -Recurse -Force
-    }
 }
 
 Write-Host ""

@@ -69,18 +69,14 @@ Uploads a new version of an application. Use in CI/CD to publish releases.
 # Several files in one version, the main file first
 .\ci-scripts\Upload-Application.ps1 -ApplicationId "myapp" -Version "2.0.0" -FilePath ".\myapp.tar.gz", ".\readme.txt"
 
-# Sign every file with cosign and upload the signatures as well
-$env:COSIGN_PASSWORD = "key-password"
-.\ci-scripts\Upload-Application.ps1 -ApplicationId "myapp" -Version "2.0.0" -FilePath ".\myapp.tar.gz" -CosignKey ".\cosign.key"
+# With signatures made in an earlier step
+.\ci-scripts\Upload-Application.ps1 -ApplicationId "myapp" -Version "2.0.0" -FilePath ".\myapp.tar.gz", ".\myapp.tar.gz.sigstore.json"
 ```
 
 List all files in one call: once the version exists, no files can be added to it. That also goes for
-signature files made in an earlier step, such as `manifest.json` and `manifest.sig`, or `myapp.tar.gz.sigstore.json`.
+signature files. The script does not sign anything itself.
 
 With several programs or archives in one version, download each by its `-FileId`: without it, you get any one of them.
-
-`-CosignKey` needs cosign v3 on the `PATH`. It signs without Sigstore's public services, so nothing about
-your files is published.
 
 A list of files works from PowerShell and `pwsh -Command`. `pwsh -File` passes the list as one text; use a wildcard there.
 
