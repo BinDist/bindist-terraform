@@ -11,6 +11,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { APIGatewayProxyEvent } from 'aws-lambda';
 import * as dynamo from '../../shared/services/multiTenantDynamoService.js';
 import * as s3 from '../../shared/services/multiTenantS3Service.js';
+import { FILE_CHANGED_CODE, FILE_CHANGED_MESSAGE, isUnchangedSinceCheck } from '../../shared/services/checkedFile.js';
 import { responses } from '../../shared/utils/responses.js';
 import { validate, validation } from '../../shared/utils/validation.js';
 import { getApplicationsBucket } from '../../shared/utils/tenantContext.js';
@@ -88,6 +89,11 @@ async function getDownloadUrlHandler({ event, ctx }: HandlerContext) {
 
   const { fileName, fileSize, checksum, fileId: actualFileId } = fileData;
   const bucketName = getApplicationsBucket(ctx);
+
+  if (!(await isUnchangedSinceCheck(bucketName, applicationId, version, fileData))) {
+    console.error('File changed after its check, download refused', { versionId, fileId: actualFileId });
+    return responses.error(FILE_CHANGED_CODE, FILE_CHANGED_MESSAGE, 409);
+  }
 
   // Generate pre-signed download URL
   const { url, expiresAt } = await s3.getDownloadUrl(
