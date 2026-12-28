@@ -2,6 +2,8 @@
  * Core entity types for application distribution system
  */
 
+import type { SignatureVerificationResult } from '../services/signatureVerification/index.js';
+
 /**
  * Customer entity stored in DynamoDB.
  *
@@ -91,6 +93,9 @@ export interface ApplicationFile {
   order: number;
   description?: string;
   createdAt: string;
+  /** Result of the background signature check; absent until it has run. */
+  signature?: SignatureVerificationResult | { status: 'missing'; reason: string; verifiedAt: string } | null;
+  checksumVerified?: boolean | null;
 }
 
 /**

@@ -5,6 +5,7 @@
 
 import { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import * as dynamo from '../../shared/services/multiTenantDynamoService.js';
+import { SignatureFields, summarizeFileSignature } from '../../shared/services/fileSignatureSummary.js';
 import { responses } from '../../shared/utils/responses.js';
 import { getTenantContext } from '../../shared/utils/tenantContext.js';
 import { ApplicationFileDto } from '../../shared/types/api.js';
@@ -49,7 +50,7 @@ export const handler = async (
     const versionId = `${applicationId}-${version}`;
     const files = await dynamo.listVersionFiles(ctx.tablePrefix, versionId);
 
-    const fileDtos: ApplicationFileDto[] = files.map((f) => ({
+    const fileDtos: (ApplicationFileDto & SignatureFields)[] = files.map((f) => ({
       fileId: f.fileId,
       fileName: f.fileName,
       fileType: f.fileType,
@@ -57,6 +58,7 @@ export const handler = async (
       checksum: f.checksum,
       order: f.order,
       description: f.description,
+      ...summarizeFileSignature(f, ctx.isAdmin),
     }));
 
     return responses.success({
